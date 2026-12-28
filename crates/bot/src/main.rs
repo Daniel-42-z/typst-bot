@@ -15,6 +15,7 @@
 #![forbid(unsafe_code)]
 
 mod bot;
+mod config;
 mod worker;
 
 const SOURCE_URL: &str = "https://github.com/mattfbacon/typst-bot";

@@ -5,3 +5,4 @@
 /.env
 /discord_token.txt
 *.sqlite
+/config.toml

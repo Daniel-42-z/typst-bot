@@ -22,6 +22,12 @@ To set up the working environment, create a directory with the following items:
 
 To run, CD into this directory, set `DISCORD_TOKEN` to your bot token, set `CACHE_DIRECTORY` and `DB_PATH` to suitable locations, and run the `bot` binary (not the `worker` binary that's also in the directory).
 
+### Configuration
+
+Optionally, create a `config.toml` file in the working directory (or set `CONFIG_PATH` to its path) to customize the default `page_size`, default `theme`, and a multiline custom Typst `preamble` that is prepended before the page size and theme rules. See `config.example.toml` for an example.
+
+If no config file is present and `CONFIG_PATH` is unset, the bot uses its built-in defaults (`page_size = "preview"`, `theme = "dark"`, empty custom `preamble`). If `CONFIG_PATH` is set to a missing or invalid file, startup fails immediately with an error.
+
 ### Docker
 
 There is a `Dockerfile` and `docker-compose.yml` for running the bot inside a Docker container.

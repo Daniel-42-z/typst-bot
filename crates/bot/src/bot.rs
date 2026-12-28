@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fmt::{Display, Write as _};
 use std::str::FromStr;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use poise::serenity_prelude::GatewayIntents;
@@ -11,8 +12,15 @@ use serenity::builder::{CreateAllowedMentions, CreateAttachment};
 use tokio::join;
 use tokio::sync::{mpsc, Mutex};
 
+use crate::config::{Config, PageSize, Preamble, Theme};
 use crate::worker::Worker;
 use crate::SOURCE_URL;
+
+static CONFIG: OnceLock<Config> = OnceLock::new();
+
+fn config() -> &'static Config {
+	CONFIG.get_or_init(Config::default)
+}
 
 /// U+200D is a zero-width joiner.
 /// It prevents the triple backtick from being interpreted as a codeblock but retains ligature support.
@@ -41,108 +49,6 @@ fn sanitize_code_block(raw: &str) -> impl Display + '_ {
 	Helper(raw)
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("Invalid theme")]
-struct InvalidTheme;
-
-impl FromStr for Theme {
-	type Err = InvalidTheme;
-
-	fn from_str(s: &str) -> Result<Self, Self::Err> {
-		Ok(match s {
-			"transparent" | "t" => Self::Transparent,
-			"light" | "l" => Self::Light,
-			"dark" | "d" => Self::Dark,
-			_ => return Err(InvalidTheme),
-		})
-	}
-}
-
-#[derive(Default, Debug, Clone, Copy)]
-enum Theme {
-	Transparent,
-	Light,
-	#[default]
-	Dark,
-}
-
-impl Theme {
-	const fn preamble(self) -> &'static str {
-		match self {
-			Self::Transparent => "",
-			Self::Light => "#set page(fill: white)\n",
-			Self::Dark => concat!(
-				"#set page(fill: rgb(49, 51, 56))\n",
-				"#set text(fill: rgb(219, 222, 225))\n",
-			),
-		}
-	}
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("Invalid page size")]
-struct InvalidPageSize;
-
-impl FromStr for PageSize {
-	type Err = InvalidPageSize;
-
-	fn from_str(s: &str) -> Result<Self, Self::Err> {
-		Ok(match s {
-			"preview" | "p" => Self::Preview,
-			"auto" | "a" => Self::Auto,
-			"default" | "d" => Self::Default,
-			_ => return Err(InvalidPageSize),
-		})
-	}
-}
-
-#[derive(Default, Debug, Clone, Copy)]
-enum PageSize {
-	#[default]
-	Preview,
-	Auto,
-	Default,
-}
-
-impl PageSize {
-	const fn preamble(self) -> &'static str {
-		match self {
-			Self::Preview => "#set page(width: 300pt, height: auto, margin: 10pt)\n",
-			Self::Auto => "#set page(width: auto, height: auto, margin: 10pt)\n",
-			Self::Default => "",
-		}
-	}
-}
-
-#[derive(Default, Debug, Clone, Copy)]
-struct Preamble {
-	page_size: PageSize,
-	theme: Theme,
-}
-
-impl Preamble {
-	fn preamble(self) -> String {
-		let page_size = self.page_size.preamble();
-		let theme = self.theme.preamble();
-		if theme.is_empty() && page_size.is_empty() {
-			String::new()
-		} else {
-			format!(
-				concat!(
-					"// Begin preamble\n",
-					"// Page size:\n",
-					"{page_size}",
-					"// Theme:\n",
-					"{theme}",
-					"// End preamble\n",
-				),
-				page_size = page_size,
-				theme = theme,
-			)
-		}
-	}
-}
-
 struct Data {
 	pool: Mutex<Worker>,
 	database: std::sync::Mutex<Connection>,
@@ -153,7 +59,8 @@ type Context<'a> = poise::Context<'a, Data, PoiseError>;
 
 #[derive(Debug, Default)]
 struct RenderFlags {
-	preamble: Preamble,
+	page_size: Option<PageSize>,
+	theme: Option<Theme>,
 }
 
 #[async_trait]
@@ -170,10 +77,10 @@ impl<'a> poise::PopArgument<'a> for RenderFlags {
 			for (key, value) in raw {
 				match key.as_str() {
 					"theme" | "t" => {
-						parsed.preamble.theme = value.parse().map_err(|_| "invalid theme")?;
+						parsed.theme = Some(value.parse().map_err(|_| "invalid theme")?);
 					}
 					"pagesize" | "ps" => {
-						parsed.preamble.page_size = value.parse().map_err(|_| "invalid page size")?;
+						parsed.page_size = Some(value.parse().map_err(|_| "invalid page size")?);
 					}
 					_ => {
 						return Err(format!("unrecognized flag {key:?}").into());
@@ -193,8 +100,36 @@ impl<'a> poise::PopArgument<'a> for RenderFlags {
 	}
 }
 
+fn default_tag(is_default: bool) -> &'static str {
+	if is_default {
+		", default"
+	} else {
+		""
+	}
+}
+
 fn render_help() -> String {
-	let default_preamble = Preamble::default().preamble();
+	let cfg = config();
+	let default_preamble = Preamble {
+		custom: &cfg.preamble,
+		page_size: cfg.page_size,
+		theme: cfg.theme,
+	}
+	.render();
+
+	let ps_preview = default_tag(cfg.page_size == PageSize::Preview);
+	let ps_auto = default_tag(cfg.page_size == PageSize::Auto);
+	let ps_default = default_tag(cfg.page_size == PageSize::Default);
+	let theme_dark = default_tag(cfg.theme == Theme::Dark);
+	let theme_light = default_tag(cfg.theme == Theme::Light);
+	let theme_transparent = default_tag(cfg.theme == Theme::Transparent);
+
+	let clear_note = if cfg.preamble.is_empty() {
+		"To remove the preamble entirely, use `pagesize=default theme=transparent`."
+	} else {
+		"To remove the page size and theme rules, use `pagesize=default theme=transparent`. \
+		Override rules from the custom preamble with `#set` at the top of your code."
+	};
 
 	format!(
 		"\
@@ -206,19 +141,19 @@ Render command syntax:
 
 **Flags**
 - **`pagesize=`** (alias: **`ps=`**):
-  - `preview` (alias `p`, default): 10pt margin, 300pt width, auto height
-  - `auto` (alias `a`): 10pt margin, auto width, auto height
-  - `default` (alias `d`): Leave as Typst's default
+  - `preview` (alias `p`{ps_preview}): 10pt margin, 300pt width, auto height
+  - `auto` (alias `a`{ps_auto}): 10pt margin, auto width, auto height
+  - `default` (alias `d`{ps_default}): Leave as Typst's default
 - **`theme=`** (alias **`t=`**):
-  - `dark` (alias `d`, default): Set text and background to match Discord's dark theme
-  - `light` (alias `l`): Set the background to white
-  - `transparent` (alias `t`): Leave the background transparent
+  - `dark` (alias `d`{theme_dark}): Set text and background to match Discord's dark theme
+  - `light` (alias `l`{theme_light}): Set the background to white
+  - `transparent` (alias `t`{theme_transparent}): Leave the background transparent
 
 To be clear, the full default preamble is:
 ```
 {default_preamble}
 ```
-To remove the preamble entirely, use `pagesize=default theme=transparent`.
+{clear_note}
 
 **Examples**
 ```
@@ -309,9 +244,15 @@ async fn render(
 	#[rename = "rest"] _: Rest,
 ) -> Result<(), PoiseError> {
 	let pool = &ctx.data().pool;
+	let cfg = config();
+	let preamble = Preamble {
+		custom: &cfg.preamble,
+		page_size: flags.page_size.unwrap_or(cfg.page_size),
+		theme: flags.theme.unwrap_or(cfg.theme),
+	};
 
 	let mut source = code.source;
-	source.insert_str(0, &flags.preamble.preamble());
+	source.insert_str(0, &preamble.render());
 
 	let mut progress = String::new();
 	let (progress_send, mut progress_recv) = mpsc::channel(4);
@@ -768,6 +709,11 @@ async fn handle_error(
 }
 
 pub async fn run() {
+	let loaded_config = Config::load().expect("loading configuration");
+	CONFIG
+		.set(loaded_config)
+		.expect("config initialized only once");
+
 	let token = match (std::env::var_os("DISCORD_TOKEN"), std::env::var_os("DISCORD_TOKEN_FILE")) {
 		(Some(token), None) => token.into_string().expect("`DISCORD_TOKEN` not UTF-8"),
 		(None, Some(path)) => std::fs::read_to_string(path).expect("reading from `DISCORD_TOKEN_FILE`"),

@@ -1,0 +1,10 @@
+# Default page size: "preview" ("p"), "auto" ("a"), or "default" ("d")
+page_size = "preview"
+
+# Default theme: "dark" ("d"), "light" ("l"), or "transparent" ("t")
+theme = "dark"
+
+# Custom Typst preamble prepended before page size and theme rules (optional, multiline supported)
+# Use single-quoted TOML literal strings ('''...''') so backslashes do not need escaping.
+preamble = '''
+'''
