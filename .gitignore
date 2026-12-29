@@ -6,3 +6,4 @@
 /discord_token.txt
 *.sqlite
 /config.toml
+/fonts

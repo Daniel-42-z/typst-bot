@@ -16,8 +16,10 @@ services:
         volumes:
             - sqlite:/bot/sqlite
             - cache:/bot/cache
-            # Optional: mount a config.toml to override default page size, theme, or custom preamble.
+            # Optional: mount a config.toml to override default page size, theme, custom preamble, or fonts directory.
             - ./config.toml:/bot/config.toml:ro
+            # Optional: mount a local fonts directory for custom fonts.
+            - ./fonts:/bot/fonts:ro
 
 # SQLite database for tags and package cache are stored in named volumes managed by Docker. As long
 # as the volumes are kept in between container rebuilds, they won't need to be recreated.

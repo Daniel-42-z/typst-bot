@@ -1,5 +1,6 @@
 use std::fmt::Write as _;
-use std::path::Path;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::Context as _;
@@ -112,6 +113,7 @@ pub struct Config {
 	pub page_size: PageSize,
 	pub theme: Theme,
 	pub preamble: String,
+	pub fonts_dir: Option<PathBuf>,
 }
 
 impl Config {
@@ -133,6 +135,38 @@ impl Config {
 		}
 
 		Ok(Self::default())
+	}
+
+	pub fn resolve_fonts_dir(&self) -> anyhow::Result<Option<PathBuf>> {
+		if let Some(dir) = &self.fonts_dir {
+			let metadata = std::fs::metadata(dir)
+				.with_context(|| format!("failed to access configured fonts_dir {}", dir.display()))?;
+			anyhow::ensure!(
+				metadata.is_dir(),
+				"configured fonts_dir {} is not a directory",
+				dir.display()
+			);
+			return Ok(Some(dir.clone()));
+		}
+
+		let default_dir = Path::new("fonts");
+		match std::fs::metadata(default_dir) {
+			Ok(metadata) => {
+				anyhow::ensure!(
+					metadata.is_dir(),
+					"default fonts directory {} is not a directory",
+					default_dir.display()
+				);
+				Ok(Some(default_dir.to_path_buf()))
+			}
+			Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+			Err(error) => Err(error).with_context(|| {
+				format!(
+					"failed to access default fonts directory {}",
+					default_dir.display()
+				)
+			}),
+		}
 	}
 
 	fn from_toml(raw: &str) -> anyhow::Result<Self> {
@@ -180,7 +214,20 @@ impl Preamble<'_> {
 
 #[cfg(test)]
 mod tests {
+	use std::path::PathBuf;
+	use std::time::{SystemTime, UNIX_EPOCH};
+
 	use super::{Config, PageSize, Preamble, Theme};
+
+	fn temp_dir(prefix: &str) -> PathBuf {
+		let nanos = SystemTime::now()
+			.duration_since(UNIX_EPOCH)
+			.unwrap()
+			.as_nanos();
+		let dir = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()));
+		std::fs::create_dir_all(&dir).unwrap();
+		dir
+	}
 
 	#[test]
 	fn default_config_from_empty_toml() {
@@ -188,6 +235,47 @@ mod tests {
 		assert_eq!(config.page_size, PageSize::Preview);
 		assert_eq!(config.theme, Theme::Dark);
 		assert_eq!(config.preamble, "");
+		assert_eq!(config.fonts_dir, None);
+	}
+
+	#[test]
+	fn parses_fonts_dir() {
+		let config = Config::from_toml("fonts_dir = \"/custom/fonts\"").unwrap();
+		assert_eq!(config.fonts_dir, Some(PathBuf::from("/custom/fonts")));
+	}
+
+	#[test]
+	fn resolve_fonts_dir_accepts_existing_directory() {
+		let dir = temp_dir("typst-bot-fonts-dir-ok");
+		let config = Config {
+			fonts_dir: Some(dir.clone()),
+			..Config::default()
+		};
+		assert_eq!(config.resolve_fonts_dir().unwrap(), Some(dir.clone()));
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn resolve_fonts_dir_rejects_missing_explicit_directory() {
+		let dir = std::env::temp_dir().join("typst-bot-fonts-dir-definitely-missing");
+		let config = Config {
+			fonts_dir: Some(dir),
+			..Config::default()
+		};
+		assert!(config.resolve_fonts_dir().is_err());
+	}
+
+	#[test]
+	fn resolve_fonts_dir_rejects_non_directory_path() {
+		let dir = temp_dir("typst-bot-fonts-dir-file");
+		let file = dir.join("not-a-dir");
+		std::fs::write(&file, b"hello").unwrap();
+		let config = Config {
+			fonts_dir: Some(file),
+			..Config::default()
+		};
+		assert!(config.resolve_fonts_dir().is_err());
+		let _ = std::fs::remove_dir_all(&dir);
 	}
 
 	#[test]

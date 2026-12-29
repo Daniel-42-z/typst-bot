@@ -710,6 +710,9 @@ async fn handle_error(
 
 pub async fn run() {
 	let loaded_config = Config::load().expect("loading configuration");
+	let fonts_dir = loaded_config
+		.resolve_fonts_dir()
+		.expect("resolving fonts directory");
 	CONFIG
 		.set(loaded_config)
 		.expect("config initialized only once");
@@ -730,7 +733,7 @@ pub async fn run() {
 	database.execute("create table if not exists tags (name text not null, guild integer not null, text text not null, unique (name, guild)) strict", []).unwrap();
 	let database = std::sync::Mutex::new(database);
 
-	let pool = Worker::spawn().await.unwrap();
+	let pool = Worker::spawn(fonts_dir).await.unwrap();
 
 	let edit_tracker_time = Duration::from_hours(1);
 

@@ -1,5 +1,5 @@
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use typst::diag::{eco_format, FileError, FileResult, PackageError, PackageResult};
@@ -42,17 +42,136 @@ pub struct Sandbox {
 	files: Mutex<HashMap<FileId, FileEntry>>,
 }
 
-fn fonts() -> Vec<Font> {
-	typst_assets::fonts()
-		.chain(typst_dev_assets::fonts())
-		.flat_map(|bytes| {
-			let buffer = Bytes::new(bytes);
-			let face_count = ttf_parser::fonts_in_collection(&buffer).unwrap_or(1);
-			(0..face_count).map(move |face| {
-				Font::new(buffer.clone(), face).expect("failed to load font from typst-assets")
-			})
+fn is_font_file(path: &Path) -> bool {
+	path.extension()
+		.and_then(|ext| ext.to_str())
+		.is_some_and(|ext| {
+			ext.eq_ignore_ascii_case("ttf")
+				|| ext.eq_ignore_ascii_case("otf")
+				|| ext.eq_ignore_ascii_case("ttc")
+				|| ext.eq_ignore_ascii_case("otc")
 		})
-		.collect()
+}
+
+fn collect_font_files_recursive(
+	dir: &Path,
+	visited: &mut HashSet<PathBuf>,
+	out: &mut Vec<PathBuf>,
+) {
+	let canonical = match std::fs::canonicalize(dir) {
+		Ok(path) => path,
+		Err(error) => {
+			eprintln!(
+				"warning: skipping unreadable fonts directory {}: {error}",
+				dir.display()
+			);
+			return;
+		}
+	};
+	if !visited.insert(canonical) {
+		return;
+	}
+
+	let read_dir = match std::fs::read_dir(dir) {
+		Ok(entries) => entries,
+		Err(error) => {
+			eprintln!(
+				"warning: skipping unreadable fonts directory {}: {error}",
+				dir.display()
+			);
+			return;
+		}
+	};
+
+	let mut paths = Vec::new();
+	for entry in read_dir {
+		match entry {
+			Ok(entry) => paths.push(entry.path()),
+			Err(error) => {
+				eprintln!(
+					"warning: failed to read entry in fonts directory {}: {error}",
+					dir.display()
+				);
+			}
+		}
+	}
+	paths.sort();
+
+	for path in paths {
+		let metadata = match std::fs::metadata(&path) {
+			Ok(meta) => meta,
+			Err(error) => {
+				eprintln!(
+					"warning: skipping inaccessible font path {}: {error}",
+					path.display()
+				);
+				continue;
+			}
+		};
+
+		if metadata.is_dir() {
+			collect_font_files_recursive(&path, visited, out);
+		} else if metadata.is_file() && is_font_file(&path) {
+			out.push(path);
+		}
+	}
+}
+
+fn collect_font_files(root: &Path) -> Vec<PathBuf> {
+	let mut visited = HashSet::new();
+	let mut files = Vec::new();
+	collect_font_files_recursive(root, &mut visited, &mut files);
+	files
+}
+
+fn load_custom_fonts(dir: &Path) -> Vec<Font> {
+	let mut loaded = Vec::new();
+	for path in collect_font_files(dir) {
+		let bytes = match std::fs::read(&path) {
+			Ok(bytes) => bytes,
+			Err(error) => {
+				eprintln!(
+					"warning: failed to read font file {}: {error}",
+					path.display()
+				);
+				continue;
+			}
+		};
+		let buffer = Bytes::new(bytes);
+		let face_count = ttf_parser::fonts_in_collection(&buffer).unwrap_or(1);
+		for face in 0..face_count {
+			if let Some(font) = Font::new(buffer.clone(), face) {
+				loaded.push(font);
+			} else {
+				eprintln!(
+					"warning: failed to parse font face {face} in {}",
+					path.display()
+				);
+			}
+		}
+	}
+	eprintln!(
+		"loaded {} custom font face(s) from {}",
+		loaded.len(),
+		dir.display()
+	);
+	loaded
+}
+
+fn fonts(fonts_dir: Option<&Path>) -> Vec<Font> {
+	let mut loaded = fonts_dir.map_or_else(Vec::new, load_custom_fonts);
+	loaded.extend(
+		typst_assets::fonts()
+			.chain(typst_dev_assets::fonts())
+			.flat_map(|bytes| {
+				let buffer = Bytes::new(bytes);
+				let face_count = ttf_parser::fonts_in_collection(&buffer).unwrap_or(1);
+				(0..face_count).map(move |face| {
+					Font::new(buffer.clone(), face).expect("failed to load font from typst-assets")
+				})
+			}),
+	);
+	loaded
 }
 
 fn make_source(source: String) -> Source {
@@ -79,7 +198,8 @@ pub struct WithSource<'a> {
 
 impl Sandbox {
 	pub fn new() -> Self {
-		let fonts = fonts();
+		let fonts_dir = std::env::var_os("TYPST_BOT_FONTS_DIR").map(PathBuf::from);
+		let fonts = fonts(fonts_dir.as_deref());
 
 		Self {
 			library: LazyHash::new(Library::default()),
@@ -219,5 +339,82 @@ impl typst::World for WithSource<'_> {
 		let offset = time::UtcOffset::from_whole_seconds(offset).ok()?;
 		let time = self.time.checked_to_offset(offset)?;
 		Some(Datetime::Date(time.date()))
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use std::path::{Path, PathBuf};
+	use std::time::{SystemTime, UNIX_EPOCH};
+
+	use super::{collect_font_files, fonts, is_font_file, load_custom_fonts};
+	use typst::text::FontBook;
+
+	fn temp_dir(prefix: &str) -> PathBuf {
+		let nanos = SystemTime::now()
+			.duration_since(UNIX_EPOCH)
+			.unwrap()
+			.as_nanos();
+		let dir = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()));
+		std::fs::create_dir_all(&dir).unwrap();
+		dir
+	}
+
+	#[test]
+	fn filters_supported_font_extensions_case_insensitively() {
+		for name in ["a.ttf", "b.OTF", "c.ttc", "d.OTC", "sub/e.Ttf"] {
+			assert!(is_font_file(Path::new(name)), "{name} should be accepted");
+		}
+		for name in ["a.txt", "b.woff2", "c.png", "no_ext", "ttf"] {
+			assert!(!is_font_file(Path::new(name)), "{name} should be rejected");
+		}
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn collects_recursively_follows_symlinks_and_handles_cycles() {
+		let root = temp_dir("typst-bot-font-collect");
+		let sub = root.join("sub");
+		let external = temp_dir("typst-bot-font-external");
+		std::fs::create_dir_all(&sub).unwrap();
+
+		std::fs::write(root.join("a.ttf"), b"").unwrap();
+		std::fs::write(root.join("ignore.txt"), b"").unwrap();
+		std::fs::write(sub.join("b.otf"), b"").unwrap();
+		std::fs::write(external.join("c.ttc"), b"").unwrap();
+
+		std::os::unix::fs::symlink(&external, root.join("linked_dir")).unwrap();
+		std::os::unix::fs::symlink(&root, sub.join("cycle")).unwrap();
+
+		let files = collect_font_files(&root);
+		let names: Vec<_> = files
+			.iter()
+			.filter_map(|p| p.file_name().and_then(|n| n.to_str()))
+			.collect();
+		assert_eq!(names, vec!["a.ttf", "c.ttc", "b.otf"]);
+
+		let _ = std::fs::remove_dir_all(&root);
+		let _ = std::fs::remove_dir_all(&external);
+	}
+
+	#[test]
+	fn loads_valid_custom_fonts_and_skips_corrupt_files() {
+		let root = temp_dir("typst-bot-font-load");
+		let sample_bytes = typst_assets::fonts().next().unwrap();
+		std::fs::write(root.join("valid.otf"), sample_bytes).unwrap();
+		std::fs::write(root.join("corrupt.ttf"), b"not a valid font").unwrap();
+		std::fs::write(root.join("readme.txt"), b"ignore me").unwrap();
+
+		let loaded = load_custom_fonts(&root);
+		assert!(!loaded.is_empty());
+
+		let all_fonts = fonts(Some(&root));
+		let book = FontBook::from_fonts(&all_fonts);
+		let family = loaded[0].info().family.to_lowercase();
+		let variant = loaded[0].info().variant;
+		let selected = book.select(&family, variant).unwrap();
+		assert!(selected < loaded.len());
+
+		let _ = std::fs::remove_dir_all(&root);
 	}
 }

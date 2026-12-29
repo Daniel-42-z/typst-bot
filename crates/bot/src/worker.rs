@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::pin::pin;
 use std::process::{Child, Stdio};
 use std::time::Duration;
@@ -14,9 +15,9 @@ pub struct Worker {
 }
 
 impl Worker {
-	pub async fn spawn() -> anyhow::Result<Self> {
+	pub async fn spawn(fonts_dir: Option<PathBuf>) -> anyhow::Result<Self> {
 		Ok(Self {
-			process: Process::spawn().await?,
+			process: Process::spawn(fonts_dir).await?,
 		})
 	}
 
@@ -116,22 +117,33 @@ impl Worker {
 #[derive(Debug)]
 struct Process {
 	child: Option<Child>,
+	fonts_dir: Option<PathBuf>,
 }
 
 impl Process {
-	async fn spawn() -> anyhow::Result<Self> {
+	async fn spawn(fonts_dir: Option<PathBuf>) -> anyhow::Result<Self> {
 		// Make sure to keep in sync with the README.
 		const VAR_NAME: &str = "TYPST_BOT_WORKER_PATH";
 		let worker_path = std::env::var_os(VAR_NAME).unwrap_or_else(|| "./worker".into());
-		#[allow(clippy::unnecessary_debug_formatting)]
-		let child = std::process::Command::new(&worker_path)
+		let mut command = std::process::Command::new(&worker_path);
+		command
 			.stdin(Stdio::piped())
 			.stdout(Stdio::piped())
-			.stderr(Stdio::inherit())
+			.stderr(Stdio::inherit());
+		if let Some(dir) = &fonts_dir {
+			command.env("TYPST_BOT_FONTS_DIR", dir);
+		} else {
+			command.env_remove("TYPST_BOT_FONTS_DIR");
+		}
+		#[allow(clippy::unnecessary_debug_formatting)]
+		let child = command
 			.spawn()
 			.with_context(|| format!("spawning worker process (path={worker_path:?}).\n\ntry setting the env var {VAR_NAME} to point to the worker binary, e.g. in the cargo target directory. alternatively, follow the instructions in the README that describe how to set up a standalone installation."))?;
 
-		let mut ret = Self { child: Some(child) };
+		let mut ret = Self {
+			child: Some(child),
+			fonts_dir,
+		};
 		// Ask for the version and ignore it, as a health check.
 		ret
 			.communicate(Request::Version, None)
@@ -142,7 +154,7 @@ impl Process {
 	}
 
 	async fn replace(&mut self) -> anyhow::Result<()> {
-		let new = Self::spawn().await?;
+		let new = Self::spawn(self.fonts_dir.clone()).await?;
 		let old = std::mem::replace(self, new);
 		tokio::task::spawn_blocking(move || {
 			if let Some(mut child) = old.child {

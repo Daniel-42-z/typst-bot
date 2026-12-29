@@ -18,21 +18,23 @@ To set up the working environment, create a directory with the following items:
 - `worker`: The worker binary, copied/hardlinked from the target directory after building. If you put the worker somewhere else, you can set `TYPST_BOT_WORKER_PATH` to it.
 - `bot`: The bot binary, copied/hardlinked from the target directory after building. (This doesn't need to be in this directory, but having everything in one place simplifies things.)
 - `db.sqlite`: You can just `touch` this, but the bot needs to be able to write to it.
-(Legacy note: you don't need `fonts` anymore because we use `typst-assets` now.)
+- `fonts` (optional): Drop custom `.ttf`, `.otf`, `.ttc`, or `.otc` font files (including in subdirectories) here to make them available alongside and taking precedence over the built-in `typst-assets` fonts.
 
 To run, CD into this directory, set `DISCORD_TOKEN` to your bot token, set `CACHE_DIRECTORY` and `DB_PATH` to suitable locations, and run the `bot` binary (not the `worker` binary that's also in the directory).
 
 ### Configuration
 
-Optionally, create a `config.toml` file in the working directory (or set `CONFIG_PATH` to its path) to customize the default `page_size`, default `theme`, and a multiline custom Typst `preamble` that is prepended before the page size and theme rules. See `config.example.toml` for an example.
+Optionally, create a `config.toml` file in the working directory (or set `CONFIG_PATH` to its path) to customize the default `page_size`, default `theme`, a multiline custom Typst `preamble` that is prepended before the page size and theme rules, and an optional `fonts_dir` path for custom fonts. See `config.example.toml` for an example.
 
-If no config file is present and `CONFIG_PATH` is unset, the bot uses its built-in defaults (`page_size = "preview"`, `theme = "dark"`, empty custom `preamble`). If `CONFIG_PATH` is set to a missing or invalid file, startup fails immediately with an error.
+If no config file is present and `CONFIG_PATH` is unset, the bot uses its built-in defaults (`page_size = "preview"`, `theme = "dark"`, empty custom `preamble`, and `./fonts` if it exists). If `CONFIG_PATH` is set to a missing or invalid file, or if `fonts_dir` is explicitly set to a missing or non-directory path, startup fails immediately with an error.
+
+Custom fonts are loaded recursively (following symlinks) once at worker startup. Restart the bot or container to pick up font changes. Corrupt font files are skipped with a warning on `stderr`, and the total loaded custom font face count is logged to `stderr`.
 
 ### Docker
 
 There is a `Dockerfile` and `docker-compose.yml` for running the bot inside a Docker container.
 
-To set up the bot with Docker, create a `discord_token.txt` file containing your bot token and start the container with `docker compose up -d`.
+To set up the bot with Docker, create a `discord_token.txt` file containing your bot token and start the container with `docker compose up -d`. Custom fonts placed in `./fonts` on the host are mounted read-only into `/bot/fonts` inside the container.
 
 ### Public Instance
 

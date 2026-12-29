@@ -8,3 +8,7 @@ theme = "dark"
 # Use single-quoted TOML literal strings ('''...''') so backslashes do not need escaping.
 preamble = '''
 '''
+
+# Custom fonts directory (optional; defaults to "./fonts" if present).
+# Recursively scanned for .ttf, .otf, .ttc, and .otc files at worker startup.
+# fonts_dir = "fonts"
